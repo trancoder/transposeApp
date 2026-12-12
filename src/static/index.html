@@ -1,0 +1,225 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Transpose Studio</title>
+<style>
+  :root { color-scheme: dark; font: 16px system-ui, sans-serif; }
+  body { margin: 0; background: #101418; color: #eff5f4; }
+  main { max-width: 780px; margin: auto; padding: 2rem 1rem; }
+  section { background: #1b2228; border: 1px solid #324149;
+    border-radius: 18px; padding: 1rem; margin: 1rem 0; }
+  h1 { margin-bottom: .25rem; } p { color: #bdcccf; }
+  .row { display: flex; align-items: center; flex-wrap: wrap; gap: .6rem; }
+  button, .download { background: #293840; color: inherit; cursor: pointer;
+    border: 1px solid #46606b; border-radius: 9px; padding: .65rem .9rem;
+    font: inherit; text-decoration: none; }
+  button:disabled { opacity: .55; cursor: wait; }
+  .primary, [aria-pressed="true"] { background: #60e2bd; color: #102520; }
+  video { display: block; width: 100%; max-height: 52vh; background: #080a0b; }
+  progress, #pitch { width: 100%; accent-color: #60e2bd; }
+  #wave { margin: .8rem 0; display: grid; }
+  #wave[hidden] { display: none; }
+  #wave img, #seek { grid-area: 1 / 1; width: 100%; margin: 0; }
+  #wave img { height: 72px; background: #111a20; object-fit: fill; }
+  #seek { align-self: center; accent-color: #60e2bd; opacity: .7; }
+  #status[data-error="true"] { color: #ffaaa0; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Transpose Studio</h1>
+  <p>Change the key of a song video without changing its tempo.</p>
+
+  <section aria-label="Render settings">
+    <label for="file">Song video · MP4, MOV, WebM · up to 250 MiB</label>
+    <p><input id="file" type="file" accept=".mp4,.mov,.webm"></p>
+    <label for="pitch">Pitch offset: <output id="offset">0 semitones</output></label>
+    <input id="pitch" type="range" min="-6" max="6" step="1" value="0">
+    <p class="row">
+      <button id="down" aria-label="Lower one semitone">−1</button>
+      <button id="reset">Reset</button>
+      <button id="up" aria-label="Raise one semitone">+1</button>
+      <button id="render" class="primary">Render preview</button>
+    </p>
+    <progress id="progress" max="100" aria-label="Upload progress" hidden></progress>
+    <p id="status" role="status" aria-live="polite">Choose a video to begin.</p>
+  </section>
+
+  <section aria-label="Playback">
+    <video id="player" controls playsinline preload="metadata"></video>
+    <div id="wave" hidden>
+      <img id="waveform" alt="">
+      <input id="seek" type="range" min="0" max="1" step="0.001" value="0"
+             aria-label="Scrub waveform">
+    </div>
+    <p id="rendered">No rendered preview yet.</p>
+    <div class="row">
+      <button id="original" aria-pressed="false" disabled>Original</button>
+      <button id="transposed" aria-pressed="false" disabled>Transposed</button>
+      <a id="download" class="download" hidden>Download MP4</a>
+    </div>
+  </section>
+</main>
+
+<script>
+const $ = id => document.getElementById(id);
+const file = $('file'), player = $('player'), pitch = $('pitch');
+const progress = $('progress'), seek = $('seek');
+const controls = ['file', 'pitch', 'down', 'reset', 'up', 'render'];
+let localURL, base, active;
+const signed = n => n > 0 ? `+${n}` : String(n);
+
+function status(text, error = false) {
+  $('status').textContent = text;
+  $('status').dataset.error = String(error);
+}
+
+function setPitch(n) {
+  pitch.value = Math.min(6, Math.max(-6, n));
+  const value = Number(pitch.value);
+  $('offset').textContent = `${signed(value)} semitone${Math.abs(value) === 1 ? '' : 's'}`;
+}
+
+pitch.oninput = () => setPitch(Number(pitch.value));
+$('down').onclick = () => setPitch(Number(pitch.value) - 1);
+$('up').onclick = () => setPitch(Number(pitch.value) + 1);
+$('reset').onclick = () => setPitch(0);
+
+function clearRender() {
+  base = active = null;
+  for (const id of ['original', 'transposed']) {
+    $(id).disabled = true;
+    $(id).setAttribute('aria-pressed', 'false');
+  }
+  $('download').hidden = $('wave').hidden = true;
+  $('rendered').textContent = 'No rendered preview yet.';
+}
+
+function validate(f) {
+  if (!f || !/\.(mp4|mov|webm)$/i.test(f.name)) {
+    throw new Error('Choose an MP4, MOV, or WebM file.');
+  }
+  if (!f.size || f.size > 250 * 1024 * 1024) {
+    throw new Error('Choose a nonempty file no larger than 250 MiB.');
+  }
+}
+
+file.onchange = () => {
+  clearRender();
+  player.removeAttribute('src');
+  player.load();
+  if (localURL) URL.revokeObjectURL(localURL);
+  localURL = null;
+  try {
+    validate(file.files[0]);
+    localURL = URL.createObjectURL(file.files[0]);
+    player.src = localURL;
+    status('Choose a pitch offset and render your preview.');
+  } catch (error) {
+    status(error.message, true);
+  }
+};
+
+player.onerror = () => {
+  if (localURL && player.getAttribute('src') === localURL) {
+    status('This browser cannot play the source file. You can still render it.');
+  } else if (base) {
+    status('The rendered preview could not be played. Try downloading it.', true);
+  }
+};
+
+player.ontimeupdate = () => {
+  if (Number.isFinite(player.duration) && player.duration > 0) {
+    seek.value = player.currentTime / player.duration;
+  }
+};
+seek.oninput = () => {
+  if (Number.isFinite(player.duration)) {
+    player.currentTime = Number(seek.value) * player.duration;
+  }
+};
+
+function select(which) {
+  if (!base || active === which) return;
+  const time = player.currentTime || 0, resume = !player.paused;
+  active = which;
+  for (const id of ['original', 'transposed']) {
+    $(id).setAttribute('aria-pressed', String(id === which));
+  }
+  const url = `${base}/${which}.mp4`;
+  player.onloadedmetadata = () => {
+    if (player.getAttribute('src') !== url) return;
+    player.currentTime = Math.min(time, player.duration);
+    if (resume) player.play().catch(() => {});
+  };
+  player.src = url;
+}
+$('original').onclick = () => select('original');
+$('transposed').onclick = () => select('transposed');
+
+function upload(f, step) {
+  return new Promise((resolve, reject) => {
+    const data = new FormData();
+    data.append('video', f);
+    data.append('shift', step);
+    const xhr = new XMLHttpRequest();
+    xhr.open('POST', '/jobs');
+    xhr.responseType = 'json';
+    xhr.timeout = 180000;
+    xhr.upload.onprogress = event => {
+      if (event.lengthComputable) progress.value = 100 * event.loaded / event.total;
+    };
+    xhr.onload = () => {
+      if (xhr.status === 202 && xhr.response?.id) resolve(xhr.response.id);
+      else reject(new Error(xhr.response?.error || `Upload failed (${xhr.status}).`));
+    };
+    xhr.onerror = () => reject(new Error('Upload failed. Check your connection.'));
+    xhr.ontimeout = () => reject(new Error('Upload timed out.'));
+    xhr.send(data);
+  });
+}
+
+$('render').onclick = async () => {
+  try {
+    const f = file.files[0], step = Number(pitch.value);
+    validate(f);
+    controls.forEach(id => $(id).disabled = true);
+    progress.hidden = false;
+    progress.value = 0;
+    status('Uploading');
+    const id = await upload(f, step);
+    progress.hidden = true;
+
+    for (;;) {
+      const response = await fetch(`/jobs/${id}`, {
+        cache: 'no-store', signal: AbortSignal.timeout(15000)
+      });
+      if (!response.ok) throw new Error('Could not retrieve render status.');
+      const job = await response.json();
+      if (job.error) throw new Error(job.error);
+      status(job.stage);
+      if (job.stage === 'Ready') break;
+      await new Promise(resolve => setTimeout(resolve, 1000));
+    }
+
+    base = `/jobs/${id}/media`;
+    active = null;
+    $('waveform').src = `${base}/waveform.png`;
+    $('wave').hidden = false;
+    $('rendered').textContent = `Rendered offset: ${signed(step)} semitones`;
+    $('original').disabled = $('transposed').disabled = false;
+    $('download').href = `${base}/transposed.mp4?download=1`;
+    $('download').hidden = false;
+    select('transposed');
+  } catch (error) {
+    status(error.message, true);
+  } finally {
+    progress.hidden = true;
+    controls.forEach(id => $(id).disabled = false);
+  }
+};
+</script>
+</body>
+</html>
